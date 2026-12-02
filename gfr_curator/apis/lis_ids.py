@@ -3,8 +3,9 @@ import re
 from typing import Iterable, Optional
 
 _GNM_RE = re.compile(r"\.gnm(\d+)\.")
-# Assembly versions preferred for GFR records (the registry's soybean records use Wm82 gnm2)
-_GNM_PREFERENCE = {2: 0, 4: 1}
+# Assembly versions preferred for GFR records. The registry's soybean records use
+# Wm82 gnm4 (34 of 38 in the Profiling control set), and gnm6 for a few newer ones.
+_GNM_PREFERENCE = {4: 0, 6: 1, 2: 2}
 
 
 def choose_gene_identifier(identifiers: Iterable[str], gene_name: str) -> Optional[str]:
@@ -12,7 +13,7 @@ def choose_gene_identifier(identifiers: Iterable[str], gene_name: str) -> Option
     Picks the identifier to record for a published gene model name. Order of preference:
       1. identifiers ending in exactly '.<gene_name>' (not e.g. '<gene_name>.v4.JE1'),
       2. the Wm82 soybean reference over other cultivars (e.g. Enrei),
-      3. assembly gnm2, then gnm4, then any other,
+      3. assembly gnm4, then gnm6, then gnm2, then any other,
       4. the order the service returned them in.
     """
     candidates = [i for i in identifiers if i]

@@ -21,7 +21,7 @@ class TestResolveGeneId(unittest.TestCase):
     def test_soybean_a2_name_gets_unverified_default(self, *_):
         extracted = {"gene_model_pub_name": "Glyma.17G036300"}
         res = _curator()._resolve_gene_id(extracted, "GmCIF1", "Glycine max", "glyma")
-        self.assertEqual(res.lis_gene_id, "glyma.Wm82.gnm2.ann1.Glyma.17G036300")
+        self.assertEqual(res.lis_gene_id, "glyma.Wm82.gnm4.ann1.Glyma.17G036300")
         self.assertTrue(res.guessed)
         self.assertFalse(res.resolved)
 
@@ -33,7 +33,7 @@ class TestResolveGeneId(unittest.TestCase):
         self.assertIsNone(res.source)
 
     def test_database_hit_is_resolved(self, _sym, mock_name, _gql):
-        mock_name.return_value = "glyma.Wm82.gnm2.ann1.Glyma.17G036300"
+        mock_name.return_value = "glyma.Wm82.gnm4.ann1.Glyma.17G036300"
         res = _curator()._resolve_gene_id({"gene_model_pub_name": "Glyma.17G036300"}, "GmCIF1", "Glycine max", "glyma")
         self.assertTrue(res.resolved)
         self.assertEqual(res.source, "model-name")

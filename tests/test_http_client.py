@@ -47,6 +47,15 @@ class TestRequest(unittest.TestCase):
             http_client.request("https://x.test/", retries=2)
         self.assertEqual(mock_urlopen.call_count, 3)
 
+    def test_does_not_retry_timeouts(self, mock_urlopen, mock_sleep):
+        for err in (TimeoutError("read timed out"), urllib.error.URLError(TimeoutError("connect timed out"))):
+            mock_urlopen.reset_mock()
+            mock_urlopen.side_effect = err
+            with self.assertRaises(type(err)):
+                http_client.request("https://x.test/")
+            self.assertEqual(mock_urlopen.call_count, 1)
+        mock_sleep.assert_not_called()
+
     def test_does_not_retry_client_errors(self, mock_urlopen, mock_sleep):
         mock_urlopen.side_effect = _http_error(404)
         with self.assertRaises(urllib.error.HTTPError):

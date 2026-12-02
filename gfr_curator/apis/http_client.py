@@ -3,8 +3,8 @@ Shared HTTP client for the public APIs gfr-curator queries (Europe PMC, NCBI, Cr
 EBI OLS, LegumeMine, LIS GraphQL).
 
 - Identifies itself with a real User-Agent instead of impersonating a browser.
-- Retries transient failures (HTTP 429/5xx, dropped connections, timeouts) with exponential
-  backoff, honouring Retry-After.
+- Retries transient failures (HTTP 429/5xx, refused or dropped connections) with exponential
+  backoff, honouring Retry-After. Timeouts are not retried.
 - Spaces out requests to hosts with published rate limits (NCBI E-utilities: 3 requests/s
   without an API key, 10 with one).
 """
@@ -59,6 +59,10 @@ def _retry_after_seconds(err: urllib.error.HTTPError) -> Optional[float]:
         return None
 
 
+def _is_timeout(err: Exception) -> bool:
+    return isinstance(err, TimeoutError) or isinstance(getattr(err, "reason", None), TimeoutError)
+
+
 def _backoff(attempt: int) -> float:
     return min(BACKOFF_BASE * (2 ** attempt), BACKOFF_MAX)
 
@@ -92,8 +96,9 @@ def request(
             if e.code not in RETRYABLE_STATUS or attempt >= retries:
                 raise
             time.sleep(_retry_after_seconds(e) or _backoff(attempt))
-        except (urllib.error.URLError, TimeoutError, ConnectionError):
-            if attempt >= retries:
+        except (urllib.error.URLError, ConnectionError) as e:
+            # Timeouts are not retried: the caller has already waited the full timeout once
+            if _is_timeout(e) or attempt >= retries:
                 raise
             time.sleep(_backoff(attempt))
     raise AssertionError("unreachable")

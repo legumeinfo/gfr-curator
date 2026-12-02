@@ -59,8 +59,8 @@ def resolve_symbol_intermine(symbol: str, target_doi: Optional[str] = None) -> O
 def resolve_gene_name_intermine(gene_name: str) -> Optional[str]:
     """
     Resolves a published gene name/model (e.g., 'Glyma.12G078000') to its canonical
-    primaryIdentifier in LIS InterMine (e.g. 'glyma.Wm82.gnm2.ann1.Glyma.12G078000').
-    Prefers the Wm82 reference and gnm2, then gnm4, assemblies (see choose_gene_identifier).
+    primaryIdentifier in LIS InterMine (e.g. 'glyma.Wm82.gnm4.ann1.Glyma.12G078000').
+    Prefers the Wm82 reference and the gnm4 assembly (see choose_gene_identifier).
     """
     if not gene_name:
         return None

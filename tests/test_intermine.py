@@ -25,7 +25,7 @@ class TestInterMine(unittest.TestCase):
         ]
 
         identifier = resolve_gene_name_intermine("Glyma.12G078000")
-        self.assertEqual(identifier, "glyma.Wm82.gnm2.ann1.Glyma.12G078000")
+        self.assertEqual(identifier, "glyma.Wm82.gnm4.ann1.Glyma.12G078000")
 
     @patch('gfr_curator.apis.intermine.run_pathquery')
     def test_resolve_symbol_not_found(self, mock_pathquery):

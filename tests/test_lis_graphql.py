@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 from gfr_curator.apis.lis_graphql import resolve_lis_identifier
 
 class TestLISGraphQL(unittest.TestCase):
@@ -43,7 +43,7 @@ class TestLISGraphQL(unittest.TestCase):
         self.assertIsNone(identifier)
 
     @patch('gfr_curator.apis.lis_graphql.post_json')
-    def test_prefers_wm82_gnm2_over_enrei(self, mock_post):
+    def test_prefers_wm82_gnm4_over_enrei(self, mock_post):
         # Order as returned by graphql.lis.ncgr.org for Glyma.17G036300
         mock_post.return_value = {"data": {"genes": {"results": [
             {"identifier": "glyma.Enrei.gnm3.ann1.Glyma.17G036300.v4.JE1"},
@@ -51,7 +51,7 @@ class TestLISGraphQL(unittest.TestCase):
             {"identifier": "glyma.Wm82.gnm4.ann1.Glyma.17G036300"},
             {"identifier": "glyma.Wm82.gnm2.ann1.Glyma.17G036300"},
         ]}}}
-        self.assertEqual(resolve_lis_identifier("Glyma.17G036300"), "glyma.Wm82.gnm2.ann1.Glyma.17G036300")
+        self.assertEqual(resolve_lis_identifier("Glyma.17G036300"), "glyma.Wm82.gnm4.ann1.Glyma.17G036300")
 
 
 class TestChooseGeneIdentifier(unittest.TestCase):
@@ -63,9 +63,11 @@ class TestChooseGeneIdentifier(unittest.TestCase):
         self.assertEqual(choose([enrei, "glyma.Wm82.gnm6.ann1.Glyma.17G036300"], name), "glyma.Wm82.gnm6.ann1.Glyma.17G036300")
         self.assertEqual(choose(["glyma.Lee.gnm2.ann1.Glyma.17G036300", "glyma.Wm82.gnm6.ann1.Glyma.17G036300"], name),
                          "glyma.Wm82.gnm6.ann1.Glyma.17G036300")
-        # gnm4 beats gnm6; a lone non-exact match is still returned
+        # gnm4 beats gnm6, gnm6 beats gnm2; a lone non-exact match is still returned
         self.assertEqual(choose(["glyma.Wm82.gnm6.ann1.Glyma.17G036300", "glyma.Wm82.gnm4.ann1.Glyma.17G036300"], name),
                          "glyma.Wm82.gnm4.ann1.Glyma.17G036300")
+        self.assertEqual(choose(["glyma.Wm82.gnm2.ann1.Glyma.17G036300", "glyma.Wm82.gnm6.ann1.Glyma.17G036300"], name),
+                         "glyma.Wm82.gnm6.ann1.Glyma.17G036300")
         self.assertEqual(choose([enrei], name), enrei)
         # Other species: single result unchanged, and empty input gives None
         self.assertEqual(choose(["medtr.A17_HM341.gnm4.ann2.Medtr1g010270"], "Medtr1g010270"), "medtr.A17_HM341.gnm4.ann2.Medtr1g010270")

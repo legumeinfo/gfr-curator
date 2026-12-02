@@ -7,6 +7,7 @@ from gfr_curator.paper import PaperMeta, surname_from_name
 err_console = Console(stderr=True)
 
 EUROPEPMC_SEARCH_URL = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
+EUROPEPMC_TIMEOUT = 30  # seconds; Europe PMC searches can take 15-30 s at busy times
 EUTILS_BASE_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 
 def _europepmc_authors(paper: dict) -> list:
@@ -54,7 +55,7 @@ def fetch_ncbi_metadata(doi) -> PaperMeta:
             "query": f'DOI:"{doi}"',
             "format": "json",
             "resultType": "core",
-        })
+        }, timeout=EUROPEPMC_TIMEOUT)
         results = res_data.get("resultList", {}).get("result", [])
         if results:
             paper = results[0]

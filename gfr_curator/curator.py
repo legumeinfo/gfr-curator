@@ -23,9 +23,10 @@ console = Console()
 err_console = Console(stderr=True)
 
 # Soybean Wm82.a2/a4-style gene model names (e.g. Glyma.17G036300). Older Wm82.a1 names
-# (e.g. Glyma02g17170) belong to a different assembly and must not get a gnm2 prefix.
+# (e.g. Glyma02g17170) belong to a different assembly and must not get this prefix.
+# The registry's soybean records use the gnm4 assembly.
 _GLYMA_A2_NAME_RE = re.compile(r"^Glyma\.\d{2}G\d{6}$")
-_SOYBEAN_DEFAULT_PREFIX = "glyma.Wm82.gnm2.ann1."
+_SOYBEAN_DEFAULT_PREFIX = "glyma.Wm82.gnm4.ann1."
 
 
 def unique_output_path(filename: str) -> str:
