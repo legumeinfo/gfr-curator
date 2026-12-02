@@ -33,5 +33,14 @@ class TestInterMine(unittest.TestCase):
         rec = resolve_symbol_intermine("NonExistent")
         self.assertIsNone(rec)
 
+    @patch('gfr_curator.apis.intermine.run_pathquery', return_value=[])
+    def test_query_values_are_xml_escaped(self, mock_pathquery):
+        import xml.etree.ElementTree as ET
+        resolve_symbol_intermine('Gm"A&B<1>')
+        resolve_gene_name_intermine('Glyma"&<x>')
+        for call, expected in zip(mock_pathquery.call_args_list, ['Gm"A&B<1>', 'Glyma"&<x>']):
+            root = ET.fromstring(call.args[0])  # must still be well-formed XML
+            self.assertEqual(root.find("constraint").get("value"), expected)
+
 if __name__ == '__main__':
     unittest.main()

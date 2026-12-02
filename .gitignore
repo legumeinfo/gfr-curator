@@ -23,9 +23,10 @@ htmlcov/
 .idea/
 .vscode/
 
-# Generated YAML drafts
-*.yml
-*.yaml
+# Generated YAML drafts (written to the working directory; only ignored at the repo root
+# so that .github/workflows/*.yml and other config files can be committed)
+/*.yml
+/*.yaml
 
 # PDFs
 *.pdf

@@ -4,7 +4,6 @@ import json
 import yaml
 from pathlib import Path
 import jsonschema
-from jsonschema import Draft202012Validator, Draft7Validator
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
@@ -154,26 +153,25 @@ def validate_yaml_file(file_path, schema_path=None, out_console=None, verbose=Tr
             
     return is_valid, results
 
-def main():
+def build_arg_parser():
+    import argparse
+    parser = argparse.ArgumentParser(
+        prog="gfr-validate",
+        description="Validate Gene Function Registry YAML records against schema.json.",
+        epilog="Example: gfr-validate glyma.Tang_Su_2017.yml",
+    )
+    parser.add_argument("yaml_file", metavar="FILE", help="YAML record file to validate")
+    parser.add_argument("--schema", metavar="SCHEMA", help="Path to a JSON Schema file (default: bundled schema.json)")
+    parser.add_argument("--debug", action="store_true", help="Show diagnostic details")
+    return parser
+
+def main(argv=None):
     """
     CLI runner for stand-alone validation.
     Usage: gfr-validate <path_to_yaml> [--schema <path_to_schema>] [--debug]
     """
-    if len(sys.argv) < 2 or any(arg in ("-h", "--help") for arg in sys.argv[1:]):
-        console.print("Usage: [bold green]gfr-validate[/bold green] <path_to_yaml_file> [--schema <path_to_schema.json>] [--debug]")
-        console.print("Example: gfr-validate glyma.Tang_Su_2017.yml")
-        sys.exit(0)
-        
-    debug = "--debug" in sys.argv
-    clean_args = [a for a in sys.argv[1:] if a != "--debug"]
-    yaml_file = clean_args[0] if clean_args else ""
-    schema_file = None
-    if "--schema" in clean_args:
-        s_idx = clean_args.index("--schema")
-        if s_idx + 1 < len(clean_args):
-            schema_file = clean_args[s_idx + 1]
-            
-    is_valid, _ = validate_yaml_file(yaml_file, schema_path=schema_file, verbose=True, debug=debug)
+    args = build_arg_parser().parse_args(argv)
+    is_valid, _ = validate_yaml_file(args.yaml_file, schema_path=args.schema, verbose=True, debug=args.debug)
     sys.exit(0 if is_valid else 1)
 
 if __name__ == "__main__":

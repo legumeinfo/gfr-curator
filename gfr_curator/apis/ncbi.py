@@ -1,73 +1,83 @@
-import urllib.request
-import urllib.parse
-import json
-import sys
 import re
 import xml.etree.ElementTree as ET
 from rich.console import Console
+from gfr_curator.apis.http_client import get_json, ncbi_params, request
+from gfr_curator.paper import PaperMeta, surname_from_name
 
 err_console = Console(stderr=True)
 
-def fetch_ncbi_metadata(doi):
+EUROPEPMC_SEARCH_URL = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
+EUTILS_BASE_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
+
+def _europepmc_authors(paper: dict) -> list:
+    """Author surnames from a Europe PMC result, preferring the structured authorList."""
+    surnames = []
+    for author in (paper.get("authorList") or {}).get("author", []) or []:
+        name = author.get("lastName") or author.get("collectiveName") or surname_from_name(author.get("fullName", ""))
+        if name:
+            surnames.append(name.strip())
+    if surnames:
+        return surnames
+    author_string = paper.get("authorString", "")
+    for raw in author_string.rstrip(".").split(","):
+        surname = surname_from_name(raw)
+        if surname:
+            surnames.append(surname)
+    return surnames
+
+
+def parse_pubmed_abstract(xml_data) -> str:
+    """
+    Extracts the abstract from PubMed EFetch XML. Structured abstracts have several
+    AbstractText sections (BACKGROUND, RESULTS, ...): all of them are kept, with their labels.
+    """
+    root = ET.fromstring(xml_data)
+    sections = []
+    for el in root.findall(".//Abstract/AbstractText"):
+        text = " ".join("".join(el.itertext()).split())
+        if not text:
+            continue
+        label = el.get("Label")
+        sections.append(f"{label}: {text}" if label else text)
+    return "\n\n".join(sections)
+
+
+def fetch_ncbi_metadata(doi) -> PaperMeta:
     """
     Queries Europe PMC and PubMed EFetch to resolve PMIDs and get abstracts.
     """
-    pmid = "null"
-    title = "null"
-    journal = "null"
-    pub_year = "null"
-    first_author = "Author"
-    abstract = ""
-    
-    authors = []
+    meta = PaperMeta(doi=doi)
+
     # 1. Query Europe PMC to resolve DOI metadata
     try:
-        epmc_url = f"https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=DOI:{doi}&format=json"
-        req = urllib.request.Request(epmc_url, headers={'User-Agent': 'Mozilla/5.0'})
-        with urllib.request.urlopen(req, timeout=10) as response:
-            res_data = json.loads(response.read().decode("utf-8"))
-            results = res_data.get("resultList", {}).get("result", [])
-            if results:
-                paper = results[0]
-                pmid = paper.get("pmid", "null")
-                title = paper.get("title", "null")
-                journal = paper.get("journalTitle", "null")
-                pub_year = paper.get("pubYear", "null")
-                
-                author_string = paper.get("authorString", "")
-                if author_string:
-                    raw_authors = [a.strip() for a in author_string.rstrip(".").split(",") if a.strip()]
-                    for a in raw_authors:
-                        surname = a.split(" ")[0].strip()
-                        if surname:
-                            authors.append(surname)
-                    if authors:
-                        first_author = authors[0]
+        res_data = get_json(EUROPEPMC_SEARCH_URL, params={
+            "query": f'DOI:"{doi}"',
+            "format": "json",
+            "resultType": "core",
+        })
+        results = res_data.get("resultList", {}).get("result", [])
+        if results:
+            paper = results[0]
+            meta = PaperMeta(
+                doi=doi,
+                pmid=paper.get("pmid"),
+                title=paper.get("title"),
+                journal=paper.get("journalTitle") or (paper.get("journalInfo") or {}).get("journal", {}).get("title"),
+                year=paper.get("pubYear"),
+                authors=_europepmc_authors(paper),
+            )
     except Exception as e:
-        print(f"[!] Warning: Failed to query Europe PMC: {e}", file=sys.stderr)
+        err_console.print(f"[bold yellow][!] Warning: Failed to query Europe PMC: {e}[/bold yellow]")
 
     # 2. Get abstract from NCBI E-utilities if PMID resolved
-    if pmid != "null":
+    if meta.pmid:
         try:
-            efetch_url = f"https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&id={pmid}&retmode=xml"
-            with urllib.request.urlopen(efetch_url, timeout=10) as response:
-                xml_data = response.read()
-                root = ET.fromstring(xml_data)
-                abstract_el = root.find(".//AbstractText")
-                if abstract_el is not None:
-                    abstract = "".join(abstract_el.itertext()).strip()
+            xml_data = request(f"{EUTILS_BASE_URL}/efetch.fcgi", params=ncbi_params(db="pubmed", id=meta.pmid, retmode="xml"))
+            meta.abstract = parse_pubmed_abstract(xml_data)
         except Exception as e:
             err_console.print(f"[bold red][!] Warning: Failed to fetch abstract from NCBI: {e}[/bold red]")
-            
-    return {
-        "pmid": pmid,
-        "title": title,
-        "journal": journal,
-        "year": pub_year,
-        "first_author": first_author,
-        "authors": authors,
-        "abstract": abstract
-    }
+
+    return meta
 
 def search_gene_model_by_symbol(symbol, organism):
     """
@@ -77,25 +87,17 @@ def search_gene_model_by_symbol(symbol, organism):
     try:
         # 1. Search for Gene ID
         query = f"{symbol}[Gene Name] AND {organism}[Organism]"
-        search_url = f"https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=gene&term={urllib.parse.quote(query)}&retmode=json"
-        
-        req = urllib.request.Request(search_url, headers={'User-Agent': 'Mozilla/5.0'})
-        with urllib.request.urlopen(req, timeout=10) as response:
-            data = json.loads(response.read().decode("utf-8"))
-            idlist = data.get("esearchresult", {}).get("idlist", [])
-            
+        data = get_json(f"{EUTILS_BASE_URL}/esearch.fcgi", params=ncbi_params(db="gene", term=query, retmode="json"))
+        idlist = data.get("esearchresult", {}).get("idlist", [])
+
         if not idlist:
             return None
             
         # 2. Fetch Gene Summary for Aliases
         gene_id = idlist[0]
-        sum_url = f"https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=gene&id={gene_id}&retmode=json"
-        
-        req = urllib.request.Request(sum_url, headers={'User-Agent': 'Mozilla/5.0'})
-        with urllib.request.urlopen(req, timeout=10) as response:
-            sum_data = json.loads(response.read().decode("utf-8"))
-            aliases = sum_data.get("result", {}).get(gene_id, {}).get("otheraliases", "")
-            
+        sum_data = get_json(f"{EUTILS_BASE_URL}/esummary.fcgi", params=ncbi_params(db="gene", id=gene_id, retmode="json"))
+        aliases = sum_data.get("result", {}).get(gene_id, {}).get("otheraliases", "")
+
         # Try to find a standard plant model format (e.g., GLYMA_17G036300v4 -> Glyma.17G036300)
         match = re.search(r'(?i)(glyma|aradu|medtr)[_\.]?(\d+[a-z]\d+)(?:v\d+)?', aliases)
         if match:

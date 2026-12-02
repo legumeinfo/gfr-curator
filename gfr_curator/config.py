@@ -7,6 +7,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from rich.console import Console
 from rich.panel import Panel
+from gfr_curator.apis.http_client import USER_AGENT
 
 console = Console()
 
@@ -202,7 +203,7 @@ def get_openrouter_models(timeout: float = 1.5) -> list:
     try:
         req = urllib.request.Request(
             "https://openrouter.ai/api/v1/models",
-            headers={"User-Agent": "gfr-curator"},
+            headers={"User-Agent": USER_AGENT},
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))

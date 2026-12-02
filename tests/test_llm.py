@@ -1,6 +1,12 @@
+import os
 import unittest
 from unittest.mock import patch, MagicMock
-from gfr_curator.llm import normalize_model_name, parse_llm_json_response, query_llm, query_gemini_api
+from gfr_curator.llm import (
+    normalize_model_name,
+    parse_llm_json_response,
+    prepare_full_text_excerpt,
+    query_llm,
+)
 from gfr_curator.cli import is_local_model, get_provider_info, resolve_api_key
 
 class TestLLM(unittest.TestCase):
@@ -81,20 +87,6 @@ class TestLLM(unittest.TestCase):
         self.assertEqual(res[0]["gene_symbols"], ["GmCIF1"])
         self.assertEqual(res[0]["reasoning"], "Identified GmCIF1 based on functional assay")
 
-    @patch("gfr_curator.llm.litellm.completion")
-    def test_query_gemini_api_backwards_compatible(self, mock_completion):
-        mock_response = MagicMock()
-        mock_response.choices = [
-            MagicMock(message=MagicMock(content='[{"gene_symbols": ["GmCIF1"]}]'))
-        ]
-        mock_completion.return_value = mock_response
-
-        res = query_gemini_api("key-123", "some abstract", model_override="gemini/gemini-flash-lite-latest")
-        self.assertEqual(len(res), 1)
-        call_kwargs = mock_completion.call_args[1]
-        self.assertEqual(call_kwargs["model"], "gemini/gemini-flash-lite-latest")
-        self.assertEqual(call_kwargs["api_key"], "key-123")
-
     def test_is_local_model(self):
         self.assertTrue(is_local_model("ollama/llama3"))
         self.assertTrue(is_local_model("local/model"))
@@ -145,6 +137,133 @@ class TestLLM(unittest.TestCase):
 
         # 4. None / empty
         self.assertEqual(format_friendly_error(None), "Unknown error")
+
+    def test_parse_llm_json_response_prose_wrapped(self):
+        raw_prose = 'Here is the extracted JSON:\n{"genes": [{"gene_symbols": ["GmCIF1"], "scientific_name": "Glycine max"}]}\nHope that helps!'
+        res = parse_llm_json_response(raw_prose)
+        self.assertEqual(len(res), 1)
+        self.assertEqual(res[0]["gene_symbols"], ["GmCIF1"])
+
+        raw_prose_fence = 'Sure:\n```json\n[{"gene_symbols": ["GmRIN1"]}]\n```\nLet me know if you need more.'
+        res2 = parse_llm_json_response(raw_prose_fence)
+        self.assertEqual(len(res2), 1)
+        self.assertEqual(res2[0]["gene_symbols"], ["GmRIN1"])
+
+    def test_prepare_full_text_excerpt_strips_references_and_preserves_methods(self):
+        body = "Results section discussing GmCIF1 function in detail. " * 20
+        refs = "\nReferences\n1. Author A (2020) Paper.\n" * 10
+        methods = "\nMethods\nTransgenic soybean lines were generated.\n"
+        tail = "\nAcknowledgements\nWe thank the lab.\n"
+        doc = body + refs + methods + tail
+        excerpt = prepare_full_text_excerpt(doc, max_chars=50000)
+        self.assertIn("Results section discussing GmCIF1", excerpt)
+        self.assertIn("Transgenic soybean lines were generated.", excerpt)
+        self.assertNotIn("1. Author A (2020) Paper.", excerpt)
+        self.assertNotIn("We thank the lab.", excerpt)
+
+    def test_prepare_full_text_excerpt_preserves_head_and_tail_when_over_limit(self):
+        head_part = "HEAD_MARKER " + ("alpha " * 300)
+        mid_part = "\n" + ("middle " * 400) + "\n"
+        tail_part = ("omega " * 200) + " TAIL_MARKER"
+        excerpt = prepare_full_text_excerpt(head_part + mid_part + tail_part, max_chars=1200)
+        self.assertLessEqual(len(excerpt), 1200)
+        self.assertIn("HEAD_MARKER", excerpt)
+        self.assertIn("TAIL_MARKER", excerpt)
+        self.assertIn("middle section truncated", excerpt)
+
+    @patch("gfr_curator.llm.litellm.completion")
+    def test_query_llm_json_repair_retry(self, mock_completion):
+        bad_resp = MagicMock(choices=[MagicMock(message=MagicMock(content="Not valid json at all"))])
+        good_resp = MagicMock(choices=[MagicMock(message=MagicMock(content='{"genes": [{"gene_symbols": ["GmCIF1"]}]}'))])
+        mock_completion.side_effect = [bad_resp, good_resp]
+
+        res = query_llm("abstract text", api_key="test-key", model="gpt-4o", timeout=180)
+        self.assertEqual(len(res), 1)
+        self.assertEqual(res[0]["gene_symbols"], ["GmCIF1"])
+        self.assertEqual(mock_completion.call_count, 2)
+        second_kwargs = mock_completion.call_args_list[1][1]
+        self.assertEqual(second_kwargs["timeout"], 180)
+        self.assertEqual(len(second_kwargs["messages"]), 3)
+        self.assertIn("could not be parsed as valid JSON", second_kwargs["messages"][2]["content"])
+
+    @patch("gfr_curator.llm.litellm.completion")
+    def test_query_llm_timeout_from_env(self, mock_completion):
+        mock_completion.return_value = MagicMock(
+            choices=[MagicMock(message=MagicMock(content='{"genes": [{"gene_symbols": ["GmCIF1"]}]}'))]
+        )
+        with patch.dict(os.environ, {"GFR_LLM_TIMEOUT": "420"}, clear=False):
+            query_llm("abstract text", api_key="test-key", model="gpt-4o")
+        self.assertEqual(mock_completion.call_args[1]["timeout"], 420)
+
+    def _ok_response(self):
+        return MagicMock(choices=[MagicMock(message=MagicMock(content='{"genes": [{"gene_symbols": ["GmCIF1"]}]}'))])
+
+    @patch("gfr_curator.llm.time.sleep")
+    @patch("gfr_curator.llm.litellm.completion")
+    def test_transient_errors_retried_without_using_json_repair(self, mock_completion, mock_sleep):
+        import litellm
+        mock_completion.side_effect = [
+            litellm.ServiceUnavailableError(message="overloaded", llm_provider="openai", model="gpt-4o"),
+            litellm.RateLimitError(message="slow down", llm_provider="openai", model="gpt-4o"),
+            MagicMock(choices=[MagicMock(message=MagicMock(content="not json"))]),
+            self._ok_response(),
+        ]
+        res = query_llm("abstract text", api_key="k", model="gpt-4o")
+        self.assertEqual(res[0]["gene_symbols"], ["GmCIF1"])
+        self.assertEqual(mock_completion.call_count, 4)
+        self.assertEqual([c.args[0] for c in mock_sleep.call_args_list], [2.0, 4.0])
+        # The repair request still happened after the outage
+        self.assertIn("could not be parsed", mock_completion.call_args_list[3][1]["messages"][-1]["content"])
+
+    @patch("gfr_curator.llm.time.sleep")
+    @patch("gfr_curator.llm.litellm.completion")
+    def test_auth_errors_and_timeouts_are_not_retried(self, mock_completion, mock_sleep):
+        import litellm
+        from gfr_curator.errors import LLMError
+        for err, hint_word in [
+            (litellm.AuthenticationError(message="bad key", llm_provider="openai", model="gpt-4o"), "--configure"),
+            (litellm.Timeout(message="timed out", model="gpt-4o", llm_provider="openai"), "--llm-timeout"),
+        ]:
+            mock_completion.reset_mock()
+            mock_completion.side_effect = err
+            with self.assertRaises(LLMError) as cm:
+                query_llm("abstract text", api_key="k", model="gpt-4o")
+            self.assertEqual(mock_completion.call_count, 1)
+            self.assertIn(hint_word, cm.exception.hint)
+        mock_sleep.assert_not_called()
+
+    @patch("gfr_curator.llm.time.sleep")
+    @patch("gfr_curator.llm.litellm.completion")
+    def test_retry_count_from_env_then_raises(self, mock_completion, mock_sleep):
+        import litellm
+        from gfr_curator.errors import LLMError
+        mock_completion.side_effect = litellm.InternalServerError(message="boom", llm_provider="openai", model="gpt-4o")
+        with patch.dict(os.environ, {"GFR_LLM_RETRIES": "1"}):
+            with self.assertRaises(LLMError):
+                query_llm("abstract text", api_key="k", model="gpt-4o")
+        self.assertEqual(mock_completion.call_count, 2)
+
+    @patch("gfr_curator.llm.litellm.completion")
+    def test_unrepairable_json_raises_llm_error(self, mock_completion):
+        from gfr_curator.errors import LLMError
+        mock_completion.return_value = MagicMock(choices=[MagicMock(message=MagicMock(content="still not json"))])
+        with self.assertRaises(LLMError) as cm:
+            query_llm("abstract text", api_key="k", model="gpt-4o")
+        self.assertIn("did not return usable JSON", str(cm.exception))
+        self.assertEqual(mock_completion.call_count, 2)
+
+    def test_no_model_configured_raises(self):
+        from gfr_curator.errors import LLMError
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(LLMError):
+                query_llm("abstract text", api_key="k", model=None)
+
+    def test_resolve_api_key_no_cross_provider_leak(self):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "gem-key", "OPENROUTER_API_KEY": "or-key"}, clear=True):
+            self.assertIsNone(resolve_api_key("gpt-4o"))
+            self.assertEqual(resolve_api_key("gemini/gemini-2.5-flash"), "gem-key")
+            self.assertEqual(resolve_api_key("openrouter/openai/gpt-4o"), "or-key")
+            self.assertIsNotNone(resolve_api_key(None))
 
 if __name__ == "__main__":
     unittest.main()

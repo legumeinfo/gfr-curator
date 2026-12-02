@@ -1,45 +1,42 @@
-import urllib.request
-import json
-import sys
+import urllib.parse
+from rich.console import Console
+from gfr_curator.apis.http_client import get_json
+from gfr_curator.paper import PaperMeta
 
-def fetch_crossref_metadata(doi):
+err_console = Console(stderr=True)
+
+# Crossref date fields, best first. "created" is when the DOI was deposited, which can be
+# years after publication for back-catalogue content, so it is only a last resort.
+_YEAR_FIELDS = ("published-print", "published-online", "published", "issued", "created")
+
+
+def crossref_year(message: dict):
+    """Returns the publication year from a Crossref work record, or None."""
+    for key in _YEAR_FIELDS:
+        parts = (message.get(key) or {}).get("date-parts") or [[]]
+        if parts and parts[0] and parts[0][0]:
+            return parts[0][0]
+    return None
+
+
+def fetch_crossref_metadata(doi) -> PaperMeta:
     """
     Queries the Crossref API to retrieve publication metadata for a DOI.
-    Returns a dict containing title, first_author, and year.
+    Returns a PaperMeta with title, authors and year (empty if the lookup fails).
     """
-    title = "null"
-    first_author = "Author"
-    pub_year = "null"
-    
     try:
-        crossref_url = f"https://api.crossref.org/works/{doi}"
-        req = urllib.request.Request(crossref_url, headers={'User-Agent': 'Mozilla/5.0 (mailto:curator@legumeinfo.org)'})
-        with urllib.request.urlopen(req, timeout=10) as response:
-            res_data = json.loads(response.read().decode("utf-8"))
-            message = res_data.get("message", {})
-            
-            titles = message.get("title", [])
-            if titles:
-                title = titles[0]
-                
-            authors = []
-            author_objs = message.get("author", [])
-            for author_obj in author_objs:
-                family = author_obj.get("family")
-                if family:
-                    authors.append(family)
-            if authors:
-                first_author = authors[0]
-                
-            date_parts = message.get("created", {}).get("date-parts", [[]])[0]
-            if date_parts:
-                pub_year = date_parts[0]
+        crossref_url = f"https://api.crossref.org/works/{urllib.parse.quote(doi.strip(), safe='/')}"
+        message = get_json(crossref_url).get("message", {})
     except Exception as e:
-        print(f"[!] Warning: Failed to query Crossref for DOI {doi}: {e}", file=sys.stderr)
-        
-    return {
-        "title": title,
-        "first_author": first_author,
-        "authors": authors if 'authors' in locals() else [first_author],
-        "year": pub_year
-    }
+        err_console.print(f"[bold yellow][!] Warning: Failed to query Crossref for DOI {doi}: {e}[/bold yellow]")
+        return PaperMeta(doi=doi)
+
+    titles = message.get("title") or []
+    authors = [a["family"].strip() for a in message.get("author", []) if a.get("family")]
+    return PaperMeta(
+        doi=doi,
+        title=titles[0] if titles else None,
+        journal=(message.get("container-title") or [None])[0],
+        year=crossref_year(message),
+        authors=authors,
+    )

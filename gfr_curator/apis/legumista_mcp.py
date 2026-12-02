@@ -1,3 +1,4 @@
+import itertools
 import json
 import os
 import re
@@ -5,10 +6,30 @@ import urllib.request
 import urllib.error
 from typing import Optional, Dict, Any, List
 from rich.console import Console
+from gfr_curator import __version__
+from gfr_curator.apis.http_client import USER_AGENT
+from gfr_curator.paper import surname_from_name
 
 err_console = Console(stderr=True)
 
 DEFAULT_LEGUMISTA_URL = "https://mcp.legumeinfo.org"
+
+
+class _SessionExpired(RuntimeError):
+    """The server no longer recognises our MCP session."""
+
+
+def _is_read_paper_error(text: str) -> bool:
+    """
+    True when a read_paper response is a status message (closed access, fetch failure)
+    rather than paper text. Only the start of the response is checked, so wording like
+    "failed:" inside the paper itself does not discard it.
+    """
+    clean = text.strip().lower()
+    head = clean[:200]
+    if head.startswith("error:") or "failed:" in head or "no open-access" in head:
+        return True
+    return len(clean) < 300 and ("not available" in clean or "read the abstract" in clean)
 
 class LegumistaMCPClient:
     """
@@ -21,6 +42,7 @@ class LegumistaMCPClient:
         self.timeout = timeout
         self.session_id: Optional[str] = None
         self._initialized = False
+        self._request_ids = itertools.count(2)  # id 1 is the initialize request
 
     def is_healthy(self) -> bool:
         """Checks if the Legumista MCP endpoint is reachable."""
@@ -43,7 +65,7 @@ class LegumistaMCPClient:
                 "capabilities": {},
                 "clientInfo": {
                     "name": "gfr-curator",
-                    "version": "0.1.0"
+                    "version": __version__
                 }
             }
         }
@@ -52,7 +74,7 @@ class LegumistaMCPClient:
             f"{self.base_url}/",
             data=json.dumps(req_payload).encode("utf-8"),
             headers={
-                "User-Agent": "gfr-curator/0.1.0 (Mozilla/5.0)",
+                "User-Agent": USER_AGENT,
                 "Content-Type": "application/json",
                 "Accept": "application/json, text/event-stream"
             }
@@ -72,7 +94,7 @@ class LegumistaMCPClient:
                 "method": "notifications/initialized"
             }
             headers = {
-                "User-Agent": "gfr-curator/0.1.0 (Mozilla/5.0)",
+                "User-Agent": USER_AGENT,
                 "Content-Type": "application/json",
                 "Accept": "application/json, text/event-stream"
             }
@@ -100,13 +122,23 @@ class LegumistaMCPClient:
         Calls a tool on the Legumista MCP server.
         Returns the parsed result dict containing content list and isError flag.
         """
-        if not self._initialized:
-            if not self._ensure_initialized():
-                raise ConnectionError(f"Could not connect to Legumista MCP server at {self.base_url}")
+        for attempt in range(2):
+            if not self._initialized:
+                if not self._ensure_initialized():
+                    raise ConnectionError(f"Could not connect to Legumista MCP server at {self.base_url}")
+            try:
+                return self._call_tool_once(tool_name, arguments)
+            except _SessionExpired as e:
+                if attempt == 0:
+                    # The server dropped our session: reconnect and send the call again
+                    continue
+                raise RuntimeError(str(e)) from e
+        raise AssertionError("unreachable")
 
+    def _call_tool_once(self, tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         payload = {
             "jsonrpc": "2.0",
-            "id": 2,
+            "id": next(self._request_ids),
             "method": "tools/call",
             "params": {
                 "name": tool_name,
@@ -115,7 +147,7 @@ class LegumistaMCPClient:
         }
 
         headers = {
-            "User-Agent": "gfr-curator/0.1.0 (Mozilla/5.0)",
+            "User-Agent": USER_AGENT,
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream"
         }
@@ -156,10 +188,12 @@ class LegumistaMCPClient:
         except urllib.error.HTTPError as e:
             # Re-initialize on session expiration (400 or 404 or 406 with session error)
             err_body = e.read().decode("utf-8", errors="ignore")
+            message = f"HTTP Error {e.code} calling {tool_name}: {err_body}"
             if "session" in err_body.lower() or e.code in (400, 404, 406):
                 self._initialized = False
                 self.session_id = None
-            raise RuntimeError(f"HTTP Error {e.code} calling {tool_name}: {err_body}") from e
+                raise _SessionExpired(message) from e
+            raise RuntimeError(message) from e
         except Exception as e:
             raise RuntimeError(f"Error calling Legumista tool {tool_name}: {e}") from e
 
@@ -176,7 +210,11 @@ class LegumistaMCPClient:
         if taxon:
             args["taxon"] = taxon
 
-        res = self.call_tool("mine_gene_symbol", args)
+        try:
+            res = self.call_tool("mine_gene_symbol", args)
+        except Exception as e:
+            err_console.print(f"[dim yellow][!] mine_gene_symbol lookup failed for '{symbol}': {e}[/dim yellow]")
+            return []
         content_items = res.get("content", [])
         if not content_items:
             return []
@@ -254,14 +292,11 @@ class LegumistaMCPClient:
             # Extract authors
             authors_match = re.search(r"authors:\s*([^\n]+)", text)
             if authors_match:
-                authors_str = authors_match.group(1).strip()
+                # Drop "(+N more)"-style truncation markers before splitting
+                authors_str = re.sub(r"\(\+[^)]*\)|\bet al\.?", "", authors_match.group(1)).strip()
                 # Parse authors into list of surnames
-                raw_authors = [a.strip() for a in re.split(r",|\band\b", authors_str) if a.strip() and not a.startswith("(+")]
-                surnames = []
-                for a in raw_authors:
-                    parts = a.strip().split()
-                    if parts:
-                        surnames.append(parts[-1])
+                raw_authors = [a.strip() for a in re.split(r",|\band\b", authors_str) if a.strip()]
+                surnames = [s for s in (surname_from_name(a) for a in raw_authors) if s]
                 if surnames:
                     metadata["authors"] = surnames
                     metadata["first_author"] = surnames[0]
@@ -301,14 +336,7 @@ class LegumistaMCPClient:
                 text = res.get("content", [{}])[0].get("text", "")
                 if not text or not text.strip():
                     break
-                clean_lower = text.lower().strip()
-                if (
-                    clean_lower.startswith("error:")
-                    or "failed:" in clean_lower
-                    or "no open-access pdf is listed" in clean_lower
-                    or "no open-access" in clean_lower
-                    or (len(clean_lower) < 300 and ("not available" in clean_lower or "read the abstract" in clean_lower))
-                ):
+                if _is_read_paper_error(text):
                     if not chunks:
                         return None
                     break

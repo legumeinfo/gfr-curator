@@ -8,17 +8,16 @@ version = "0.1.0"
 description = "Automated AI-assisted biocurator for the Legume Information System (LIS) Gene Function Registry."
 readme = "README.md"
 authors = [
-    { name = "LegumeInfo Curators", email = "curator@legumeinfo.org" }
+    { name = "Legume Information System", email = "lis@ncgr.org" }
 ]
 classifiers = [
     "Programming Language :: Python :: 3",
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
 ]
-requires-python = ">=3.7"
+requires-python = ">=3.10"
 dependencies = [
     "rich>=13.0.0",
-    "requests",
     "python-dotenv",
     "PyYAML>=6.0",
     "jsonschema>=4.0.0",
@@ -33,6 +32,9 @@ Homepage = "https://github.com/legumeinfo/gene-function-registry"
 [project.scripts]
 gfr-curate = "gfr_curator.cli:main"
 gfr-validate = "gfr_curator.validator:main"
+
+[tool.setuptools.packages.find]
+include = ["gfr_curator*"]
 
 [tool.setuptools.package-data]
 gfr_curator = ["schema.json"]

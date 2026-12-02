@@ -1,6 +1,13 @@
 import unittest
 from gfr_curator.curator import format_rich_text
-from gfr_curator.yaml_generator import resolve_filename, build_yaml_document, strip_html_tags
+from gfr_curator.paper import PaperMeta
+from gfr_curator.yaml_generator import (
+    resolve_filename,
+    build_yaml_document,
+    strip_html_tags,
+    normalize_gene_symbols,
+    truncate_phenotype_synopsis,
+)
 
 class TestGFRCurator(unittest.TestCase):
     def test_format_rich_text_italics_and_bold(self):
@@ -18,44 +25,20 @@ class TestGFRCurator(unittest.TestCase):
         cleaned = strip_html_tags(raw)
         self.assertEqual(cleaned, "Soybean (Glycine max) with GmCIF1 & mutations")
 
-    def test_resolve_filename_two_authors_from_citation(self):
-        extracted = {"scientific_name": "Glycine max"}
-        paper_meta = {"citation": "Tang, Su et al., 2017", "year": "2017"}
-        gensp = "glyma"
-        filename = resolve_filename(extracted, paper_meta, gensp)
-        self.assertEqual(filename, "glyma.Tang_Su_2017.yml")
+    def test_resolve_filename_two_authors(self):
+        meta = PaperMeta(authors=["Tang", "Su", "Han"], year=2017)
+        self.assertEqual(resolve_filename({}, meta, "glyma"), "glyma.Tang_Su_2017.yml")
 
-    def test_resolve_filename_two_authors_from_authors_list(self):
-        extracted = {"scientific_name": "Glycine max"}
-        paper_meta = {
-            "authors": ["Tang", "Su", "Han"],
-            "citation": "Tang, Su et al., 2017",
-            "year": "2017"
-        }
-        gensp = "glyma"
-        filename = resolve_filename(extracted, paper_meta, gensp)
-        self.assertEqual(filename, "glyma.Tang_Su_2017.yml")
+    def test_resolve_filename_single_author(self):
+        meta = PaperMeta(authors=["Smith"], year="2024")
+        self.assertEqual(resolve_filename({}, meta, "glyma"), "glyma.Smith_2024.yml")
 
-    def test_resolve_filename_single_author_from_authors_list(self):
-        extracted = {"scientific_name": "Glycine max"}
-        paper_meta = {"authors": ["Smith"], "year": "2024"}
-        gensp = "glyma"
-        filename = resolve_filename(extracted, paper_meta, gensp)
-        self.assertEqual(filename, "glyma.Smith_2024.yml")
+    def test_resolve_filename_multiword_surname(self):
+        meta = PaperMeta(authors=["van der Berg", "Montes-Luz"], year=2022)
+        self.assertEqual(resolve_filename({}, meta, "glyma"), "glyma.vanderBerg_Montes-Luz_2022.yml")
 
-    def test_resolve_filename_single_author_from_citation(self):
-        extracted = {"scientific_name": "Glycine max"}
-        paper_meta = {"citation": "Smith, 2024", "year": "2024"}
-        gensp = "glyma"
-        filename = resolve_filename(extracted, paper_meta, gensp)
-        self.assertEqual(filename, "glyma.Smith_2024.yml")
-
-    def test_resolve_filename_legacy_single_author_et_al(self):
-        extracted = {"scientific_name": "Glycine max"}
-        paper_meta = {"citation": "Tang et al., 2017", "year": "2017"}
-        gensp = "glyma"
-        filename = resolve_filename(extracted, paper_meta, gensp)
-        self.assertEqual(filename, "glyma.Tang_2017.yml")
+    def test_resolve_filename_missing_metadata(self):
+        self.assertEqual(resolve_filename({}, PaperMeta(), "glyma"), "glyma.Author_YEAR.yml")
 
     def test_unresolved_ids_schema_compliance(self):
         from gfr_curator.validator import validate_yaml_string
@@ -68,12 +51,12 @@ class TestGFRCurator(unittest.TestCase):
             "comments": ["Promoter insertion regulates flavonoid content."],
             "phenotype_synopsis": "Promoter insertion regulates flavonoid content.",
         }
-        paper_meta = {
-            "citation": "Chen, Xing et al., 2026",
-            "doi": "10.1038/s41588-026-02644-5",
-            "pmid": 42432247,
-            "year": "2026"
-        }
+        paper_meta = PaperMeta(
+            authors=["Chen", "Xing", "Li"],
+            doi="10.1038/s41588-026-02644-5",
+            pmid=42432247,
+            year=2026,
+        )
         resolved_traits = [
             {"entity_name": "flavonoid content", "entity": "TO:0000290"}
         ]
@@ -113,9 +96,9 @@ class TestGFRCurator(unittest.TestCase):
         with patch("os.path.isfile", return_value=True), \
              patch("gfr_curator.curator.extract_text_from_pdf", return_value="Local PDF paper text") as mock_extract, \
              patch("gfr_curator.curator.LegumistaMCPClient") as mock_mcp_cls, \
-             patch("gfr_curator.curator.fetch_ncbi_metadata", return_value={
-                 "title": "Sample Paper", "citation": "Author, 2024", "year": "2024", "pmid": "123", "doi": "10.1234/example", "abstract": "Abstract text"
-             }), \
+             patch("gfr_curator.curator.fetch_ncbi_metadata", return_value=PaperMeta(
+                 title="Sample Paper", authors=["Author"], year=2024, pmid="123", doi="10.1234/example", abstract="Abstract text"
+             )), \
              patch("gfr_curator.curator.query_llm", return_value=[]) as mock_query_llm:
 
             mock_mcp_instance = MagicMock()
@@ -138,9 +121,9 @@ class TestGFRCurator(unittest.TestCase):
         with patch("os.path.isfile", return_value=True), \
              patch("gfr_curator.curator.extract_doi_from_pdf", return_value=detected), \
              patch("gfr_curator.curator.extract_text_from_pdf", return_value="text"), \
-             patch("gfr_curator.curator.fetch_ncbi_metadata", return_value={
-                 "title": "T", "citation": "A, 2024", "year": "2024", "pmid": "1", "doi": "x", "abstract": "abs"
-             }), \
+             patch("gfr_curator.curator.fetch_ncbi_metadata", return_value=PaperMeta(
+                 title="T", authors=["A"], year=2024, pmid="1", doi="x", abstract="abs"
+             )), \
              patch("gfr_curator.curator.query_llm", return_value=[]), \
              patch("gfr_curator.curator.console.print") as mock_print:
             curator.execute()
@@ -159,14 +142,90 @@ class TestGFRCurator(unittest.TestCase):
         self.assertIn("10.1038/detected", printed)
         self.assertIn("differs from the DOI detected", printed)
 
+    def test_detected_doi_warns_when_title_not_in_pdf(self):
+        from unittest.mock import patch
+        from gfr_curator.curator import GFRCurator
+        curator = GFRCurator(None, pdf_path="paper.pdf", use_mcp=False)
+        with patch("os.path.isfile", return_value=True), \
+             patch("gfr_curator.curator.extract_doi_from_pdf", return_value="10.1111/cited.123"), \
+             patch("gfr_curator.curator.extract_text_from_pdf", return_value="Seed weight control by GmCIF1 in soybean ..."), \
+             patch("gfr_curator.curator.fetch_ncbi_metadata", return_value=PaperMeta(
+                 title="Genome assembly of chickpea reveals ancient duplications", authors=["A"], year=2020, abstract="abs")), \
+             patch("gfr_curator.curator.query_llm", return_value=[]), \
+             patch("gfr_curator.curator.console.print") as mock_print:
+            curator.execute()
+        printed = " ".join(str(c.args[0]) for c in mock_print.call_args_list if c.args)
+        self.assertIn("was not found in the PDF", printed)
+
+    def test_provided_doi_skips_title_check(self):
+        curator, printed = self._run_pdf_doi_detection("10.1234/provided", "10.1234/provided")
+        self.assertNotIn("was not found in the PDF", printed)
+
     def test_pdf_doi_match_is_case_insensitive(self):
         curator, printed = self._run_pdf_doi_detection("10.1038/S41588-026-02577-Z", "10.1038/s41588-026-02577-z")
         self.assertNotIn("differs from the DOI detected", printed)
 
-    def test_pdf_without_doi_and_none_provided_exits(self):
-        with self.assertRaises(SystemExit) as cm:
+    def test_pdf_without_doi_and_none_provided_raises(self):
+        from gfr_curator.errors import CurationError
+        with self.assertRaises(CurationError) as cm:
             self._run_pdf_doi_detection(None, None)
-        self.assertEqual(cm.exception.code, 1)
+        self.assertIn("Could not detect a DOI", str(cm.exception))
+
+    def test_normalize_gene_symbols(self):
+        self.assertEqual(
+            normalize_gene_symbols(["RIN1", "rj2", "GmPR08-Bet VI", "gmCIF1", "RIN1"], "Glycine max"),
+            ["GmRIN1", "Gmrj2", "GmPR08-Bet_VI", "GmCIF1"],
+        )
+        self.assertEqual(normalize_gene_symbols([], "Glycine max"), ["GmUnknown"])
+        self.assertEqual(normalize_gene_symbols(["none", ""], "Arachis hypogaea"), ["AhUnknown"])
+        self.assertEqual(normalize_gene_symbols(["VrTIFY6B"], "Vigna radiata"), ["VrTIFY6B"])
+
+    def test_truncate_phenotype_synopsis_cap_and_none(self):
+        long_text = (
+            "CRISPR knockout increased seed protein content significantly across three field trials. "
+            * 10
+        )
+        capped = truncate_phenotype_synopsis(long_text, max_len=500)
+        self.assertLessEqual(len(capped), 500)
+        self.assertTrue(capped.endswith("."))
+        self.assertEqual(truncate_phenotype_synopsis("none"), "Characterized in publication")
+        self.assertEqual(truncate_phenotype_synopsis(""), "Characterized in publication")
+
+    def test_build_yaml_document_special_chars_and_schema_compliance(self):
+        import yaml
+        from gfr_curator.validator import validate_yaml_string
+
+        extracted = {
+            "scientific_name": "Glycine max (L.) Merr.",
+            "classical_locus": "none",
+            "gene_symbols": ["RIN1", "GmGA20ox a", "RIN1"],
+            "gene_symbol_long": "reduced internode 1: regulator [isoform #1]",
+            "gene_model_pub_name": None,
+            "confidence": 5,
+            "comments": ['Binds "E-box" motif: regulates expression\nacross tissues.'],
+            "phenotype_synopsis": "Long phenotype description. " * 30,
+        }
+        paper_meta = PaperMeta(
+            authors=["Li", "Sun", "Wang"],
+            doi="10.1038/s41467-023-42991-z",
+            pmid="38040709",
+            year=2023,
+        )
+        resolved_traits = [
+            {"entity_name": "stem internode: morphology", "entity": "TO:0000756"},
+            {"entity_name": "invalid id term", "entity": None},
+        ]
+        yaml_content = build_yaml_document(extracted, paper_meta, resolved_traits, "glyma")
+        parsed = list(yaml.safe_load_all(yaml_content))[0]
+        self.assertEqual(parsed["scientific_name"], "Glycine max")
+        self.assertNotIn("classical_locus", parsed)
+        self.assertEqual(parsed["gene_symbols"], ["GmRIN1", "GmGA20ox_a"])
+        self.assertEqual(parsed["gene_symbol_long"], "reduced internode 1: regulator [isoform #1]")
+        self.assertLessEqual(len(parsed["phenotype_synopsis"]), 500)
+        self.assertEqual(parsed["traits"][1]["entity"], "TODO:0000000")
+
+        is_valid, results = validate_yaml_string(yaml_content)
+        self.assertTrue(is_valid, f"Validation failed: {results}")
 
 if __name__ == "__main__":
     unittest.main()

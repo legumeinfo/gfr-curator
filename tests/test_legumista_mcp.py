@@ -117,5 +117,76 @@ Cell wall invertase plays multiple functions in plant growth.
         text = self.client.read_paper("10.1038/closed-access")
         self.assertIsNone(text)
 
+    @patch.object(LegumistaMCPClient, 'call_tool', side_effect=RuntimeError("HTTP Error 504"))
+    def test_mine_gene_symbol_failure_returns_empty(self, mock_call):
+        self.assertEqual(self.client.mine_gene_symbol("GmCIF1", taxon="Glycine max"), [])
+
+    @patch.object(LegumistaMCPClient, 'call_tool')
+    def test_openalex_multiword_surnames_and_truncation(self, mock_call):
+        sample_text = """[1] A title (2020)
+    doi:10.1/x | pmid:1 | J | src:openalex
+    authors: Jan van der Berg, Maria da Silva, Tao Su (+12 more)
+Abstract text.
+"""
+        mock_call.return_value = {"content": [{"type": "text", "text": sample_text}]}
+        meta = self.client.openalex_by_doi("10.1/x")
+        self.assertEqual(meta["authors"], ["van der Berg", "da Silva", "Su"])
+
+    @patch.object(LegumistaMCPClient, 'call_tool')
+    def test_read_paper_keeps_text_mentioning_failed(self, mock_call):
+        body = "[pages 1–3 of 3]\nTitle of the paper\n" + "Intro text. " * 50 + "Germination failed: seeds did not sprout. " + "More. " * 50
+        mock_call.return_value = {"content": [{"type": "text", "text": body}]}
+        self.assertEqual(self.client.read_paper("10.1/x"), body)
+
+    def test_read_paper_error_detection(self):
+        from gfr_curator.apis.legumista_mcp import _is_read_paper_error
+        self.assertTrue(_is_read_paper_error("error: DOI not found"))
+        self.assertTrue(_is_read_paper_error("PDF fetch failed: 403 Forbidden"))
+        self.assertTrue(_is_read_paper_error("No open-access PDF is listed for this DOI."))
+        self.assertTrue(_is_read_paper_error("Full text not available. Read the abstract instead."))
+        self.assertFalse(_is_read_paper_error("Paper title\n" + "x " * 200 + "the assay failed: no signal"))
+
+    def test_call_tool_reconnects_once_after_session_expiry(self):
+        import io
+        import urllib.error
+        from email.message import Message
+        client = LegumistaMCPClient("http://mcp.test")
+        client._initialized, client.session_id = True, "old-session"
+        expired = urllib.error.HTTPError("http://mcp.test/", 404, "Not Found", Message(), io.BytesIO(b"Session not found"))
+        ok = MagicMock()
+        ok.read.return_value = b'event: message\ndata: {"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"ok"}]}}'
+        ok.__enter__.return_value = ok
+
+        def reinit():
+            client._initialized, client.session_id = True, "new-session"
+            return True
+
+        with patch("urllib.request.urlopen", side_effect=[expired, ok]) as mock_urlopen, \
+             patch.object(client, "_ensure_initialized", side_effect=reinit) as mock_init:
+            res = client.call_tool("verify_ids", {"text": "x"})
+        self.assertEqual(res["content"][0]["text"], "ok")
+        mock_init.assert_called_once()
+        self.assertEqual(mock_urlopen.call_args_list[1].args[0].get_header("Mcp-session-id"), "new-session")
+
+    def test_call_tool_gives_up_after_second_expiry(self):
+        import io
+        import urllib.error
+        from email.message import Message
+        client = LegumistaMCPClient("http://mcp.test")
+        client._initialized = True
+
+        def expired(*a, **k):
+            raise urllib.error.HTTPError("http://mcp.test/", 400, "Bad", Message(), io.BytesIO(b"bad session"))
+
+        def reinit():
+            client._initialized = True
+            return True
+
+        with patch("urllib.request.urlopen", side_effect=expired) as mock_urlopen, \
+             patch.object(client, "_ensure_initialized", side_effect=reinit):
+            with self.assertRaises(RuntimeError):
+                client.call_tool("verify_ids", {"text": "x"})
+        self.assertEqual(mock_urlopen.call_count, 2)
+
 if __name__ == '__main__':
     unittest.main()

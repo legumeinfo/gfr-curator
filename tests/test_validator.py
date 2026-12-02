@@ -79,6 +79,11 @@ class TestValidator(unittest.TestCase):
         self.assertFalse(is_valid)
         self.assertTrue(any("citation" in err for err in results[0]["errors"]))
 
+    def test_two_author_citation_pattern(self):
+        two_author_yaml = VALID_SAMPLE_YAML.replace("citation: Tang, Su et al., 2017", "citation: Tang, van Berg, 2017")
+        is_valid, results = validate_yaml_string(two_author_yaml, schema=self.schema)
+        self.assertTrue(is_valid, f"Validation failed: {results}")
+
     def test_validate_sample_file(self):
         sample_path = os.path.join(os.path.dirname(__file__), "..", "glyma.Tang_Su_2017.yml")
         if not os.path.exists(sample_path):
@@ -92,6 +97,22 @@ class TestValidator(unittest.TestCase):
         is_valid, results = validate_yaml_file("nonexistent_test_file.yml", verbose=False)
         self.assertFalse(is_valid)
         self.assertIn("File not found", results[0]["errors"][0])
+
+    def test_main_accepts_schema_before_file(self):
+        import tempfile
+        from unittest.mock import patch
+        from gfr_curator.validator import main, get_default_schema_path
+        with tempfile.NamedTemporaryFile("w", suffix=".yml", delete=False) as f:
+            f.write(VALID_SAMPLE_YAML)
+        try:
+            with patch("gfr_curator.validator.validate_yaml_file", return_value=(True, [])) as mock_validate:
+                with self.assertRaises(SystemExit) as cm:
+                    main(["--schema", get_default_schema_path(), f.name])
+            self.assertEqual(cm.exception.code, 0)
+            self.assertEqual(mock_validate.call_args.args[0], f.name)
+            self.assertEqual(mock_validate.call_args.kwargs["schema_path"], get_default_schema_path())
+        finally:
+            os.unlink(f.name)
 
 if __name__ == "__main__":
     unittest.main()
