@@ -18,19 +18,14 @@ def _curator(mcp_records=None):
 @patch("gfr_curator.curator.resolve_gene_name_intermine", return_value=None)
 @patch("gfr_curator.curator.resolve_symbol_intermine", return_value=None)
 class TestResolveGeneId(unittest.TestCase):
-    def test_soybean_a2_name_gets_unverified_default(self, *_):
-        extracted = {"gene_model_pub_name": "Glyma.17G036300"}
-        res = _curator()._resolve_gene_id(extracted, "GmCIF1", "Glycine max", "glyma")
-        self.assertEqual(res.lis_gene_id, "glyma.Wm82.gnm4.ann1.Glyma.17G036300")
-        self.assertTrue(res.guessed)
-        self.assertFalse(res.resolved)
-
-    def test_soybean_a1_name_gets_placeholder(self, *_):
-        extracted = {"gene_model_pub_name": "Glyma02g17170"}
-        res = _curator()._resolve_gene_id(extracted, "GmX", "Glycine max", "glyma")
-        self.assertEqual(res.lis_gene_id, "glyma.TODO.TODO.Glyma02g17170")
-        self.assertFalse(res.resolved)
-        self.assertIsNone(res.source)
+    def test_unresolved_soybean_names_get_todo_placeholder(self, *_):
+        # No assembly is guessed: unresolved IDs are left for a curator to fill in
+        for pub_name in ("Glyma.17G036300", "Glyma02g17170"):
+            extracted = {"gene_model_pub_name": pub_name}
+            res = _curator()._resolve_gene_id(extracted, "GmCIF1", "Glycine max", "glyma")
+            self.assertEqual(res.lis_gene_id, f"glyma.TODO.TODO.{pub_name}")
+            self.assertFalse(res.resolved)
+            self.assertIsNone(res.source)
 
     def test_database_hit_is_resolved(self, _sym, mock_name, _gql):
         mock_name.return_value = "glyma.Wm82.gnm4.ann1.Glyma.17G036300"

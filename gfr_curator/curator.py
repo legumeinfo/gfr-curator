@@ -22,13 +22,6 @@ from rich.markup import escape
 console = Console()
 err_console = Console(stderr=True)
 
-# Soybean Wm82.a2/a4-style gene model names (e.g. Glyma.17G036300). Older Wm82.a1 names
-# (e.g. Glyma02g17170) belong to a different assembly and must not get this prefix.
-# The registry's soybean records use the gnm4 assembly.
-_GLYMA_A2_NAME_RE = re.compile(r"^Glyma\.\d{2}G\d{6}$")
-_SOYBEAN_DEFAULT_PREFIX = "glyma.Wm82.gnm4.ann1."
-
-
 def unique_output_path(filename: str) -> str:
     """Returns filename, or filename with a -2, -3, ... suffix if a file by that name already exists."""
     if not os.path.exists(filename):
@@ -52,12 +45,11 @@ def gensp_code(scientific_name: str) -> str:
 class GeneIdResult:
     """Outcome of resolving one gene to an LIS identifier."""
     lis_gene_id: str
-    source: Optional[str] = None  # where the ID came from; None for a placeholder
-    guessed: bool = False          # True when the ID was inferred, not found in a database
+    source: Optional[str] = None  # database the ID came from; None for a TODO placeholder
 
     @property
     def resolved(self) -> bool:
-        return self.source is not None and not self.guessed
+        return self.source is not None
 
 
 def format_rich_text(text: str) -> str:
@@ -431,13 +423,6 @@ class GFRCurator:
                 console.print(f"    -> [green]Found canonical identifier: {full_id}[/green]")
                 return GeneIdResult(full_id, source="model-name")
 
-            if gensp == "glyma" and _GLYMA_A2_NAME_RE.match(pub_name):
-                guess = f"{_SOYBEAN_DEFAULT_PREFIX}{pub_name}"
-                console.print(
-                    f"    -> [yellow]'{pub_name}' not found in LIS; using unverified soybean default "
-                    f"assembly ID {guess}. Please check it.[/yellow]"
-                )
-                return GeneIdResult(guess, source="soybean-default", guessed=True)
             self._debug_msg(f"Model name '{pub_name}' not resolved in InterMine/GraphQL.")
 
         # 4. NCBI Gene alias search, only when no model name is known
